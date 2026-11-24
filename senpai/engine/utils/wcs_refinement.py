@@ -1,7 +1,7 @@
 """Sidereal and rate-track WCS refinement engines."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.signal import convolve
@@ -186,6 +186,23 @@ def refine_wcs_by_kernel_convolution(frame: RateTrackFrame) -> tuple[float, floa
     # the nearest stars of the full (deep) catalog, so on a dense field it reads near zero whatever
     # the true offset. Check that the windows reach the stars, and walk them there if they do not.
     search = converge_search_windows(convolved_image, window_probe_positions(frame))
+    first_coherence = search.coherences[0] if search.coherences else None
+    if search.edge_fractions:
+        logger.info(
+            "Frame %d: %.0f%% of probe stars on the %d px search-window border, coherence %s",
+            frame.index,
+            100 * search.edge_fractions[0],
+            WINDOW_SEARCH_RADIUS,
+            "n/a" if first_coherence is None else f"{first_coherence:.2f}",
+        )
+    if search.scattered:
+        logger.info(
+            "Frame %d: the border hits scatter (coherence %.2f < %.2f): stars the frame does not "
+            "show, not a displaced WCS; refitting from the predicted positions",
+            frame.index,
+            first_coherence or 0.0,
+            WINDOW_WALK_MIN_COHERENCE,
+        )
     if not search.converged:
         logger.warning(
             "Frame %d: %s of probe stars still on the %d px search-window border after walking "
@@ -197,7 +214,7 @@ def refine_wcs_by_kernel_convolution(frame: RateTrackFrame) -> tuple[float, floa
         )
         _mark_unrefined(frame)
         return global_shift_x, global_shift_y
-    if search.offset != (0.0, 0.0):
+    if search.walked:
         logger.warning(
             "Frame %d: %.0f%% of probe stars sat on the %d px search-window border; walked the "
             "windows by (%+.1f, %+.1f) px in %d steps (border fractions %s)",
@@ -309,9 +326,16 @@ WINDOW_SEARCH_RADIUS = 10
 # Brightest catalog stars used to check that the windows reach the stars.
 WINDOW_PROBE_STARS = 50
 # A star whose argmax sits on its window's border has its true peak outside the window. On noise
-# about 18% of a 21 x 21 window's pixels are border pixels, so a majority on the border means the
-# WCS, not the star, is off.
+# about 18% of a 21 x 21 window's pixels are border pixels, so a majority on the border is the first
+# sign that the WCS, not the star, is off.
 WINDOW_EDGE_MAJORITY = 0.5
+# A majority alone is not enough. A displaced WCS pushes every star's argmax against the SAME side
+# of its window, so the border hits point one way. A star the frame does not show (under cloud, or
+# below the noise) puts the argmax on whichever border the local background rises toward, so those
+# hits point every which way; under heavy cloud they are a majority with the WCS already right. The
+# windows are walked only when the hits agree: the length of the mean of their unit vectors (1 when
+# all point the same way, near 0 when they scatter) must reach this.
+WINDOW_WALK_MIN_COHERENCE = 0.7
 # Steps of at most WINDOW_SEARCH_RADIUS px each: enough to cross a full GEO trail length.
 WINDOW_WALK_MAX_STEPS = 4
 
@@ -325,11 +349,40 @@ class WindowSearch:
         edge_fractions: share of probe stars on the window border at each step, the first being
             the unwalked windows.
         converged: False when a majority was still on the border after the last step.
+        coherences: how well the border hits agree in direction at each step (see
+            ``border_coherence``); None where there were no border hits.
+        scattered: True when a majority sat on the border but the hits scattered, so the windows
+            were judged to be on the stars and left where they were.
     """
 
     offset: tuple[float, float]
     edge_fractions: list[float]
     converged: bool
+    coherences: list[float | None] = field(default_factory=list)
+    scattered: bool = False
+
+    @property
+    def walked(self) -> bool:
+        """True when the windows were moved off the WCS's predicted positions."""
+        return self.offset != (0.0, 0.0)
+
+
+def border_coherence(shifts: list[tuple[float, float]]) -> float | None:
+    """How well window-border hits agree in direction: the length of the mean of their unit vectors.
+
+    Args:
+        shifts (list[tuple[float, float]]): (dx, dy) from each predicted position to its border hit.
+
+    Returns:
+        float | None: 1.0 when every hit points the same way, near 0 when they scatter; None when
+            there are no hits to compare.
+    """
+    vectors = np.asarray(shifts, dtype=float).reshape(-1, 2)
+    lengths = np.linalg.norm(vectors, axis=1)
+    vectors = vectors[lengths > 0] / lengths[lengths > 0, None]
+    if len(vectors) == 0:
+        return None
+    return float(np.linalg.norm(vectors.mean(axis=0)))
 
 
 def measure_window_peak(
@@ -367,6 +420,7 @@ def converge_search_windows(
     radius: int = WINDOW_SEARCH_RADIUS,
     max_steps: int = WINDOW_WALK_MAX_STEPS,
     edge_majority: float = WINDOW_EDGE_MAJORITY,
+    min_coherence: float = WINDOW_WALK_MIN_COHERENCE,
 ) -> WindowSearch:
     """Move the search windows until they reach the stars, if the WCS put them short.
 
@@ -377,18 +431,25 @@ def converge_search_windows(
     again, until most stars are inside their windows. With the windows already on the stars it
     returns a zero offset after one measurement.
 
+    A majority on the border whose hits scatter in direction (coherence below ``min_coherence``) is
+    not a displaced WCS: it is stars the frame does not show. The windows are then left where they
+    are, and the result is marked ``scattered``.
+
     Args:
         convolved (np.ndarray): the frame convolved with its streak kernel.
         positions (np.ndarray): (n, 2) predicted (x, y) of the probe stars.
         radius (int): window half-width in px.
         max_steps (int): most walking steps to take.
-        edge_majority (float): border share above which the windows are judged off the stars.
+        edge_majority (float): border share above which the windows may be off the stars.
+        min_coherence (float): border-hit coherence the unwalked windows need before they are walked.
 
     Returns:
-        WindowSearch: the offset to apply, the border share at each step, and whether it converged.
+        WindowSearch: the offset to apply, the border share and coherence at each step, and whether
+            it converged.
     """
     offset_x = offset_y = 0.0
     fractions: list[float] = []
+    coherences: list[float | None] = []
     for step in range(max_steps + 1):
         border_shifts = []
         measured = 0
@@ -402,13 +463,16 @@ def converge_search_windows(
         if measured == 0:
             break
         fractions.append(len(border_shifts) / measured)
+        coherences.append(border_coherence(border_shifts))
         if fractions[-1] <= edge_majority:
-            return WindowSearch((offset_x, offset_y), fractions, converged=True)
+            return WindowSearch((offset_x, offset_y), fractions, True, coherences)
+        if step == 0 and (coherences[0] or 0.0) < min_coherence:
+            return WindowSearch((0.0, 0.0), fractions, True, coherences, scattered=True)
         if step == max_steps:
             break
         offset_x += float(np.median([s[0] for s in border_shifts]))
         offset_y += float(np.median([s[1] for s in border_shifts]))
-    return WindowSearch((offset_x, offset_y), fractions, converged=not fractions)
+    return WindowSearch((offset_x, offset_y), fractions, not fractions, coherences)
 
 
 def _streak_safety_margins(streak) -> tuple[float, float]:

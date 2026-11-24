@@ -50,13 +50,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   minus 10 px, stamped `KERNEL_REFINED_WCS`. The global shift that runs first
   did not catch it: it pairs bright maxima with the full catalog by assignment,
   and on a dense field each maximum takes a nearby faint star, so it reads near
-  zero. Refinement now checks the search windows on the 50 brightest stars and,
-  when most sit on their border, walks every window by the median border shift
-  (up to four steps) before refitting; a frame whose windows never reach the
-  stars is not refitted and is marked `REFINED_UNVALIDATED_WCS`. Stars whose
-  peak sits on the window border are dropped from the refit. On the simulated
-  collect that showed it, the first rate frame reached from the sidereal anchor
-  went from 5.4 px off to 0.1 px.
+  zero. Refinement now checks the search windows on the 50 brightest stars.
+  When most sit on their border and the border hits point the same way, the
+  mark of a displaced WCS, it walks every window by the median border shift (up
+  to four steps) before refitting; a frame whose windows never reach the stars
+  is not refitted and is marked `REFINED_UNVALIDATED_WCS`. Border hits that
+  scatter in direction are stars the frame does not show: under heavy cloud they
+  are a majority with the WCS already right, so the windows stay where they are.
+  Stars whose peak sits on the window border are dropped from the refit. On the
+  simulated collect that showed it, the first rate frame reached from the
+  sidereal anchor went from 5.4 px off to 0.1 px.
 
 ## [2.9.2] - 2026-11-03
 

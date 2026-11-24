@@ -100,10 +100,8 @@ def test_search_windows_report_failure_when_every_window_stays_on_its_border() -
     assert all(fraction > 0.5 for fraction in result.edge_fractions)
 
 
-def test_unconverged_search_windows_demote_the_frame_without_a_refit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The refit must not run on window-border measurements, and the frame must say so."""
+def _refine_with_search(monkeypatch: pytest.MonkeyPatch, search: "wcs_refinement.WindowSearch"):
+    """Run the kernel refinement with the window search stubbed; return (frame, refit kwargs)."""
     streak = SimpleNamespace(
         pixel_length=TRAIL_LENGTH, sine_angle=1.0, cosine_angle=0.0, fwhm=TRAIL_FWHM,
         to_pyramoid=lambda: _kernel(TRAIL_LENGTH, 90.0, TRAIL_FWHM),
@@ -119,27 +117,72 @@ def test_unconverged_search_windows_demote_the_frame_without_a_refit(
         streak=SimpleNamespace(variable_kernel=SimpleNamespace(enable=False)),
         plotting=SimpleNamespace(debug=False),
     )
-    refit_calls: list[object] = []
+    refit_calls: list[dict] = []
     monkeypatch.setattr(wcs_refinement, "get_config", lambda: config)
     monkeypatch.setattr(wcs_refinement, "get_global_shift_from_astrometric_stars", lambda f, c: (0.0, 0.0))
     monkeypatch.setattr(wcs_refinement, "shift_wcs", lambda wcs, dx, dy: wcs)
     monkeypatch.setattr(wcs_refinement, "update_starfield_wcs", lambda *a, **k: None)
     monkeypatch.setattr(wcs_refinement, "window_probe_positions", lambda f: np.array([[10.0, 10.0]]))
-    monkeypatch.setattr(
-        wcs_refinement,
-        "converge_search_windows",
-        lambda *a, **k: wcs_refinement.WindowSearch(
-            offset=(0.0, 40.0), edge_fractions=[0.96, 0.95, 0.97, 0.96, 0.95], converged=False
-        ),
-    )
+    monkeypatch.setattr(wcs_refinement, "converge_search_windows", lambda *a, **k: search)
     monkeypatch.setattr(
         wcs_refinement,
         "refine_wcs_with_catalog_stars",
-        lambda f, c: refit_calls.append(f) or (None, None),
+        lambda f, c, **k: refit_calls.append(k) or (None, None),
     )
     monkeypatch.setattr(wcs_refinement, "validate_frame_wcs", lambda f, refit_stats=None: None)
 
     wcs_refinement.refine_wcs_by_kernel_convolution(frame)
+    return frame, refit_calls
+
+
+def test_unconverged_search_windows_demote_the_frame_without_a_refit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refit must not run on window-border measurements, and the frame must say so."""
+    search = wcs_refinement.WindowSearch(
+        offset=(0.0, 40.0), edge_fractions=[0.96, 0.95, 0.97, 0.96, 0.95], converged=False,
+        coherences=[0.98, 0.97, 0.99, 0.98, 0.97],
+    )
+    frame, refit_calls = _refine_with_search(monkeypatch, search)
 
     assert refit_calls == []
     assert frame.starfield.wcs_status == WCSStatus.REFINED_UNVALIDATED_WCS
+
+
+def test_border_coherence_tells_agreeing_hits_from_scattered_ones() -> None:
+    assert wcs_refinement.border_coherence([(10, 3), (10, -2), (10, 0)]) > 0.95
+    assert wcs_refinement.border_coherence([(10, 0), (-10, 0), (0, 10), (0, -10)]) == pytest.approx(0.0)
+    assert wcs_refinement.border_coherence([]) is None
+
+
+def test_scattered_border_hits_leave_the_windows_where_they_are() -> None:
+    """Hidden stars: no trails at all, only smooth cloud-like structure, so most argmaxes climb to a
+    border -- toward wherever the local background rises, a different way in every window."""
+    from scipy.ndimage import gaussian_filter
+
+    rng = np.random.default_rng(5)
+    clouds = gaussian_filter(rng.normal(0.0, 1.0, (700, 700)), 25.0)
+    predicted = rng.uniform(80, 620, (50, 2))
+    result = converge_search_windows(clouds, predicted, radius=10)
+    assert result.edge_fractions[0] > 0.5  # a majority on the border, as under heavy cloud
+    assert result.coherences[0] < wcs_refinement.WINDOW_WALK_MIN_COHERENCE
+    assert result.scattered
+    assert result.converged
+    assert not result.walked
+
+
+def test_a_displaced_wcs_gives_coherent_border_hits() -> None:
+    convolved, truth = _trail_field(np.random.default_rng(11))
+    result = converge_search_windows(convolved, truth + np.array([-6.4, -14.7]), radius=10)
+    assert result.coherences[0] >= wcs_refinement.WINDOW_WALK_MIN_COHERENCE
+    assert result.walked
+    assert not result.scattered
+
+
+def test_scattered_border_hits_still_get_the_refit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under heavy cloud the windows are already on the stars: the frame must be refitted, not
+    demoted, as it was before the walk existed."""
+    search = wcs_refinement.WindowSearch((0.0, 0.0), [0.6], True, [0.2], scattered=True)
+    frame, refit_calls = _refine_with_search(monkeypatch, search)
+    assert len(refit_calls) == 1
+    assert frame.starfield.wcs_status != WCSStatus.REFINED_UNVALIDATED_WCS
