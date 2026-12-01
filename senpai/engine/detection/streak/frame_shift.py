@@ -9,6 +9,7 @@ from senpai.engine.detection.streak.sidereal_sidereal import solve_sidereal_from
 from senpai.engine.detection.streak.validation import validate_proposed_shift
 from senpai.engine.models.images import ProcessedFitsImage
 from senpai.engine.models.senpai import FrameShift, RateTrackFrame, SenpaiRun, SiderealFrame
+from senpai.engine.models.streak_measurement import StreakMeasurement
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +20,18 @@ def preprocess_for_shift(frame: ProcessedFitsImage) -> None:
     logger.debug("Preprocessing already applied at frame load time")
 
 
-def solve_shift(senpai_run: SenpaiRun, frame_shift: FrameShift) -> None:
+def solve_shift(
+    senpai_run: SenpaiRun,
+    frame_shift: FrameShift,
+    streak_override: StreakMeasurement | None = None,
+) -> None:
+    """Solve one hop of the frame chain.
+
+    Args:
+        streak_override: for a sidereal-to-rate hop, the rate-frame streak to use instead of
+            extracting one (see ``senpai.engine.processing.streak_candidates``). Ignored for the
+            other hop types.
+    """
     frame_source = senpai_run.get_frame_by_index(frame_shift.source_index)
     frame_target = senpai_run.get_frame_by_index(frame_shift.target_index)
 
@@ -47,7 +59,10 @@ def solve_shift(senpai_run: SenpaiRun, frame_shift: FrameShift) -> None:
 
     logger.info(f"Solving shift from {frame_source.index} to {frame_target.index} ({solve_type})")
 
-    solver(frame_source, frame_target, frame_shift)
+    if streak_override is not None and solve_type == "sidereal to rate":
+        solver(frame_source, frame_target, frame_shift, streak_override=streak_override)
+    else:
+        solver(frame_source, frame_target, frame_shift)
 
 
 def _hop_rate(senpai_run: SenpaiRun, shift: FrameShift) -> tuple[float, float] | None:

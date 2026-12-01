@@ -32,9 +32,39 @@ from senpai.engine.plotting.images import plot_single_frame
 logger = logging.getLogger(__name__)
 
 
+def prepare_anchor_data(
+    sidereal_frame: SiderealFrame, rate_frame: RateTrackFrame
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """The sidereal and rate pixels the anchor-hop cross-correlation and streak extraction use.
+
+    Shared with the streak-length estimators (``length_candidates``), so every estimate is made on
+    exactly the pixels the solver correlates.
+
+    Returns:
+        tuple: (sidereal_data, rate_data, is_synthetic)
+    """
+    sidereal_data, is_synthetic = prepare_sidereal_frame(sidereal_frame)
+    rate_data = prepare_rate_frame(rate_frame)
+    # Whopping bright streaks can mess with correlation. Their removal is disabled:
+    # remove_near_saturation_streaks on the rate frame, remove_n_brightest_streaks on the sidereal.
+    rate_data = remove_border_crossing_streaks(rate_data)
+    sidereal_data = remove_border_crossing_streaks(sidereal_data)
+    return sidereal_data, rate_data, is_synthetic
+
+
 def solve_rate_from_sidereal(
-    sidereal_frame: SiderealFrame, rate_frame: RateTrackFrame, frame_shift: FrameShift
+    sidereal_frame: SiderealFrame,
+    rate_frame: RateTrackFrame,
+    frame_shift: FrameShift,
+    streak_override: StreakMeasurement | None = None,
 ):
+    """Solve the shift from a sidereal anchor to a rate frame.
+
+    Args:
+        streak_override: the rate-frame streak to use instead of extracting one. The caller chose
+            it from several candidate estimates by the WCS each produced
+            (``senpai.engine.processing.streak_candidates``); None extracts as before.
+    """
     config = get_config()
 
     # A fully-cloudy anchor gets no WCS, so its starfield (and detection
@@ -75,43 +105,32 @@ def solve_rate_from_sidereal(
 
     pixel_fwhm = sidereal_frame.starfield.detection_metadata.pixel_fwhm
 
-    sidereal_data, is_synthetic = prepare_sidereal_frame(sidereal_frame)
-    rate_data = prepare_rate_frame(rate_frame)
-
-    # whopping bright streaks can mess with correlation
-
-    """
-    rate_data, removed_streaks = remove_near_saturation_streaks(
-        rate_data, rate_frame.frame.data_type
-    )
-    if not is_synthetic:
-        sidereal_data, removed_streaks = remove_n_brightest_streaks(
-            sidereal_data, removed_streaks
-        )
-    """
-
-    rate_data = remove_border_crossing_streaks(rate_data)
-    sidereal_data = remove_border_crossing_streaks(sidereal_data)
+    sidereal_data, rate_data, is_synthetic = prepare_anchor_data(sidereal_frame, rate_frame)
 
     streak_measurements = StreakMeasurements()
 
-    # Extract the rate-frame streak ONCE. The streak in rate_data is a single fixed
-    # object, so one robust extraction is all we need — it serves as both the seed
-    # for the cross-correlation mask radius below and the final streak measurement.
-    # (Historically this was extracted ~3x/frame and blended via sigma_clipped_mean
-    # with shift-derived estimates to outvote a flaky extractor; the robust method
-    # is reliable now, so we trust it directly and drop the redundant passes + blend.)
-    initial_measurement, psf, _ = extract_streak_dims_robust(
-        rate_data,
-        n_streaks=5,
-        rotation=None,
-        length=None,
-        fwhm=pixel_fwhm,
-    )
-    if initial_measurement is not None:
-        streak_measurements.frame_extraction, _ = refine_robust_streak(
-            psf, initial_measurement, frame_index=rate_frame.index
+    psf = None
+    if streak_override is not None:
+        # Chosen by the caller from several estimates, by the WCS each one produced.
+        streak_measurements.frame_extraction = streak_override
+    else:
+        # Extract the rate-frame streak ONCE. The streak in rate_data is a single fixed
+        # object, so one robust extraction is all we need — it serves as both the seed
+        # for the cross-correlation mask radius below and the final streak measurement.
+        # (Historically this was extracted ~3x/frame and blended via sigma_clipped_mean
+        # with shift-derived estimates to outvote a flaky extractor; the robust method
+        # is reliable now, so we trust it directly and drop the redundant passes + blend.)
+        initial_measurement, psf, _ = extract_streak_dims_robust(
+            rate_data,
+            n_streaks=5,
+            rotation=None,
+            length=None,
+            fwhm=pixel_fwhm,
         )
+        if initial_measurement is not None:
+            streak_measurements.frame_extraction, _ = refine_robust_streak(
+                psf, initial_measurement, frame_index=rate_frame.index
+            )
     if streak_measurements.frame_extraction is not None:
         fe = streak_measurements.frame_extraction
         logger.info(

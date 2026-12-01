@@ -270,6 +270,42 @@ class StreakDetectionConfig(BaseModel):
         description="Misalignment between streak axis and drift axis beyond "
         "which the extracted angle is replaced",
     )
+    length_candidates: list[str] = Field(
+        default=["image", "header", "image_seeded"],
+        description="Streak-length estimators tried on the sidereal-to-rate anchor hop, in "
+        "order. Each distinct estimate is used to solve the hop and refine the rate frame's "
+        "WCS, and the WCS that sits best on the star trails in the image is kept (ties go to "
+        "the earlier estimator). Registered estimators: 'image' (measured from the rate frame, "
+        "no prior), 'header' (track rate x exposure / plate scale), 'cross_correlation' (the "
+        "trail in the sidereal x rate cross-correlation), 'image_seeded' (measured from the "
+        "rate frame with the header length as its seed). ['image'] alone is the previous "
+        "behaviour: one unseeded extraction, no comparison. 'cross_correlation' is registered "
+        "but not in the default: confined only by the header-derived search radius (wider than "
+        "the frame on the case it was built for), it read 5.8-6.4 px for 85 px trails and its "
+        "shift never validated.",
+    )
+    length_candidate_min_stars: int = Field(
+        default=5,
+        description="Fewest measured star trails for a candidate to replace the previous path. "
+        "The previous path's own score counts however few trails it rests on.",
+    )
+    length_candidate_min_gain: float = Field(
+        default=0.15,
+        ge=0.0,
+        lt=1.0,
+        description="Fraction by which a candidate's trail score must beat the previous path's "
+        "for the candidate to replace it, when the previous path's trails could be measured. A "
+        "different streak changes every hop chained after this one, so a choice the score barely "
+        "separates can lose whole frames: on MDP, five of the seven collects that lost "
+        "observations to a candidate had chosen it by less than 15%.",
+    )
+    length_candidate_max_score_px: float = Field(
+        default=10.0,
+        description="Highest trail score (px) at which a candidate can replace the previous "
+        "path. Above it the measurement no longer ranks WCSs. On MDP and simulated collects, "
+        "frames that still produced correlated observations scored up to ~5 px, and every "
+        "candidate scoring 15 px or more was wrong.",
+    )
 
 
 class ValidationConfig(BaseModel):

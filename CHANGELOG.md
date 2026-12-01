@@ -18,6 +18,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hop. The correct shift can sit behind a sign-flipped decoy and side-lobes of peaks already tried, and
   a failed hop takes the WCS of the frames after it. On MDP v2 a budget of 25 rescued 91 of 391
   exhausted hops, for about 30 more correlated observations at almost no run-time cost.
+- **`streak.length_candidates`** (default `["image", "header", "image_seeded"]`): the streak
+  estimates the sidereal -> rate hop compares (see Fixed). `["image"]` alone is the previous
+  behaviour. A new estimator is one function registered in
+  `senpai.engine.detection.streak.length_candidates`.
+- **`streak.length_candidate_min_stars`** (default `5`), **`streak.length_candidate_min_gain`**
+  (default `0.15`) and **`streak.length_candidate_max_score_px`** (default `10`): when another
+  estimate replaces the previous measurement. It needs at least 5 measured star trails, a score of at
+  most 10 px, and a score at least 15% lower than the previous measurement's.
 
 ### Changed
 
@@ -60,6 +68,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Stars whose peak sits on the window border are dropped from the refit. On the
   simulated collect that showed it, the first rate frame reached from the
   sidereal anchor went from 5.4 px off to 0.1 px.
+- **The rate frame reached from the sidereal anchor no longer takes its streak
+  length from the rate-tracked target** (#31). That hop measured the rate
+  frame's streak with no prior. With long trails the extraction's seed locked
+  onto the target, a bright point at the boresight, and the cutout sized from it
+  truncated every trail. The truncated length became the kernel refinement
+  convolves with, and the frame's WCS slid along the trails: in 2.8.2, 85 px
+  trails measured 47 px and the target's position came out 3.9" off. 2.9.2's
+  seed-consistency check rescues such a frame only when the seed's arbitrary
+  angle happens to fail it. The hop now tries several estimates: the previous
+  measurement, the header track rate × exposure / plate scale, and the image
+  measurement seeded with that length. It solves the hop and refines the frame
+  with each on a copy, scores each refined WCS against the star trails in the
+  image, and keeps the best one's solve rather than solving the hop again.
+  Another estimate replaces the previous measurement only when it scores at
+  least 15% better: a different streak changes every hop chained after it, and
+  five of the seven MDP collects that lost observations to another estimate had
+  chosen it by less than that. On three simulated collects at 0.527"/px every
+  rate frame now gets a WCS, the first one reached from the anchor within 0.47"
+  of truth; one of them had lost that frame. On MDP v2 it adds 11 true
+  positives and 17 correlated observations with no new false positives, and the
+  calibration-satellite RMS falls from 2.72" to 2.61". MDP v1 is unchanged.
 
 ## [2.9.2] - 2026-11-03
 
