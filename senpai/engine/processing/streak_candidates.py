@@ -2,10 +2,11 @@
 
 For each distinct candidate streak (``senpai.engine.detection.streak.length_candidates``), the hop
 is solved and the rate frame's WCS refined on a copy of the frame, exactly as the collect loop then
-does for real. Each refined WCS is measured against the star trails in the image: the same stars,
-the same window, the same measurement for every candidate, so the candidates compete on where
-their WCS puts the stars and on nothing else. The lowest median residual wins and is handed to the
-real solve.
+does for real. Each refined WCS is measured against the star trails in the image: the same catalog
+stars, the same window, the same measurement for every candidate, so no candidate's length enters the
+measurement. The score is over the trails the measurement finds where that WCS puts the stars, so two
+candidates' scores need not rest on the same stars: a WCS that misplaces a star can lose its trail.
+The lowest median residual wins and is handed to the real solve.
 
 Why not the refit's own residual: the refit measures each star with the candidate's own kernel,
 so a candidate whose star positions are wrong in the same way for every star fits them well and
@@ -311,7 +312,10 @@ def _reconcile_like_collect(senpai_run: SenpaiRun, frame: RateTrackFrame) -> Non
 def _score(
     trials: list[_Trial], candidates: list[StreakCandidate], fwhm: float, min_stars: int
 ) -> None:
-    """Measure every trial's WCS against one common set of star trails.
+    """Measure every trial's WCS against the trails of one common list of catalog stars.
+
+    Which of those trails a trial measures depends on where its WCS puts the stars (a trail too faint
+    or off the frame there is skipped), so the trials' scores can rest on different subsets.
 
     The trails are measured along the direction of the trials' star-validated shifts (the solver's
     own source of the streak direction), not along the candidates' angles: one wrong candidate

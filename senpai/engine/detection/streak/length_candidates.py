@@ -330,7 +330,7 @@ def trail_residuals(
     of a perpendicular profile through that midpoint.
 
     The measurement uses no streak length: a candidate's length enters only through the WCS it
-    produced, so every candidate is scored against the same thing.
+    produced, and through which trails that WCS lets this measurement find.
 
     Args:
         image: the rate frame's pixels.
