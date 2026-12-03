@@ -40,6 +40,7 @@ from senpai.engine.utils.propagate_wcs import (
     refine_wcs_by_kernel_convolution,
     shift_wcs_by_pixel_shift,
 )
+from senpai.engine.utils.wcs_ops import world_to_pixel
 
 logger = logging.getLogger(__name__)
 
@@ -333,8 +334,8 @@ def _score(
             t.residuals = TrailResiduals(along=np.array([]), across=np.array([]))
         return
     for t in trials:
-        wcs = t.frame.starfield.wcs.to_astropy_wcs()
-        xy = wcs.wcs_world2pix(stars, 0)
+        # the same projection as the catalog stars everywhere else in senpai, SIP included
+        xy = world_to_pixel(t.frame.starfield.wcs, stars)
         t.residuals = trail_residuals(t.frame.frame.data, xy, rotation, half_window, fwhm)
 
 

@@ -369,3 +369,57 @@ def test_default_config_tries_header_and_image():
     names = get_config().streak.length_candidates
     assert names[0] == "image"
     assert "header" in names
+
+
+# -- the projection the score measures against ----------------------------------------------------
+
+
+def _map(distorted: bool):
+    """A 512 x 512 TAN map, with or without a SIP distortion of about 1 px at (455, 455)."""
+    from astropy.wcs import WCS, Sip
+
+    w = WCS(naxis=2)
+    w.wcs.crpix = [256.5, 256.5]
+    w.wcs.crval = [123.0, 10.0]
+    w.wcs.cd = [[-1.0e-4, 0.0], [0.0, 1.0e-4]]
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    if distorted:
+        w.wcs.ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"]
+        a, b = np.zeros((3, 3)), np.zeros((3, 3))
+        a[2, 0], a[1, 1] = 1.5e-5, 0.5e-5
+        b[0, 2], b[1, 1] = 1.0e-5, 0.5e-5
+        w.sip = Sip(a, b, None, None, w.wcs.crpix)
+    from senpai.engine.models.astrometry import WCSModel
+
+    return WCSModel.from_astropy_wcs(w, image_shape=(512, 512))
+
+
+@pytest.mark.parametrize("distorted", [False, True])
+def test_the_score_measures_trails_where_the_full_map_puts_the_stars(monkeypatch, distorted):
+    from types import SimpleNamespace
+
+    from senpai.engine.models.starfield import StarInSpace
+    from senpai.engine.utils.wcs_ops import existing_stars_from_wcs
+
+    model = _map(distorted)
+    where = np.array([[455.0, 455.0], [100.0, 300.0], [256.0, 256.0]])
+    sky = model.to_astropy_wcs().all_pix2world(where, 0)
+    if distorted:  # the distortion is real: the core-only projection misses (455, 455) by more than half a pixel
+        assert np.hypot(*(model.to_astropy_wcs().wcs_world2pix(sky, 0)[0] - where[0])) > 0.5
+
+    measured_at = []
+
+    def measure(image, xy, *args, **kwargs):
+        measured_at.append(np.asarray(xy, dtype=float))
+        return lc.TrailResiduals(along=np.array([]), across=np.array([]))
+
+    monkeypatch.setattr(sc, "_scoring_stars", lambda *args, **kwargs: sky)
+    monkeypatch.setattr(sc, "trail_residuals", measure)
+    frame = SimpleNamespace(frame=SimpleNamespace(data=np.zeros((512, 512))), starfield=SimpleNamespace(wcs=model))
+    candidate = lc.StreakCandidate("image", StreakMeasurement(rotation=30.0, length=20.0))
+    sc._score([sc._Trial(candidate=candidate, frame=frame)], [candidate], fwhm=2.0, min_stars=5)
+
+    # where the rest of the pipeline puts the same stars (catalog projection)
+    catalog = existing_stars_from_wcs(model, [StarInSpace(ra=r, dec=d, x=0.0, y=0.0) for r, d in sky])
+    assert measured_at[0] == pytest.approx(np.array([[s.x, s.y] for s in catalog]), abs=1e-3)
+    assert measured_at[0] == pytest.approx(where, abs=1e-3)

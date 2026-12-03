@@ -3,6 +3,8 @@
 import logging
 import math
 
+import numpy as np
+
 from senpai.catalog.runner import query_catalog
 from senpai.engine.detection.jacobian import wcs_distortion_metrics
 from senpai.engine.models.astrometry import WCSModel
@@ -69,6 +71,16 @@ def catalog_stars_from_wcs(
     return query_catalog(wcs_model, faint_lim=limiting_magnitude)
 
 
+def world_to_pixel(wcs_model: WCSModel, ra_dec) -> np.ndarray:
+    """(N, 2) zero-based pixel positions of (ra, dec) degrees through the full map, SIP included.
+
+    quiet=True: WCS models refined via fit_wcs_from_points carry no inverse SIP, so this inverts
+    iteratively and would raise NoConvergence on marginal solutions — astropy's best solution is
+    sub-pixel for any star that matters.
+    """
+    return wcs_model.to_astropy_wcs().all_world2pix(ra_dec, 0, quiet=True)
+
+
 def existing_stars_from_wcs(
     wcs_model: WCSModel, star_list: list[StarInSpace]
 ) -> list[StarInSpace]:
@@ -81,21 +93,11 @@ def existing_stars_from_wcs(
     Returns:
         list[StarInSpace]: Updated list of stars with new pixel coordinates
     """
-    # Convert WCS model to astropy WCS
-    astropy_wcs = wcs_model.to_astropy_wcs()
-
     # Extract RA and Dec from all stars
     ra_dec_list = [(star.ra, star.dec) for star in star_list]
-
-    # Convert all coordinates at once for efficiency. quiet=True: WCS models
-    # refined via fit_wcs_from_points carry no inverse SIP, so this inverts
-    # iteratively and would raise NoConvergence on marginal solutions —
-    # astropy's best solution is sub-pixel for any star that matters.
-    if ra_dec_list:
-        pixel_coords = astropy_wcs.all_world2pix(ra_dec_list, 0, quiet=True)
-    else:
-        # Return empty list if no stars
+    if not ra_dec_list:
         return []
+    pixel_coords = world_to_pixel(wcs_model, ra_dec_list)
 
     # Create new star list with updated pixel coordinates
     updated_stars = []
