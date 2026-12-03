@@ -50,8 +50,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   WCS of the same collects now sits within 0.16 px of the truth star field.
   The kernel is now always odd-sized, as `sidereal_kernel` and
   `streak_matched_kernel` already were.
-- **A rate-frame WCS that starts more than 10 px off along the trails is
-  recovered, or marked untrustworthy, instead of kept a few pixels off.**
+- **Refinement drops stars found on the edge of their search window, and moves
+  the windows when most of them miss their stars in the same direction.** A
+  rate-frame WCS that started more than 10 px off along the trails used to be
+  kept a few pixels off.
   Refinement looks for each star within 10 px of its predicted position. Past
   that, every window missed its star, every argmax landed on the window border,
   all stars reported the same clipped shift, and the refit kept the start error
@@ -68,8 +70,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Stars whose peak sits on the window border are dropped from the refit. On the
   simulated collect that showed it, the first rate frame reached from the
   sidereal anchor went from 5.4 px off to 0.1 px.
-- **The rate frame reached from the sidereal anchor no longer takes its streak
-  length from the rate-tracked target** (#31). That hop measured the rate
+- **The hop from the sidereal anchor tries other streak lengths besides the one
+  it measures, and keeps that one unless another clearly scores better** (#31).
+  The measured length could come from the rate-tracked target. That hop measured the rate
   frame's streak with no prior. With long trails the extraction's seed locked
   onto the target, a bright point at the boresight, and the cutout sized from it
   truncated every trail. The truncated length became the kernel refinement
