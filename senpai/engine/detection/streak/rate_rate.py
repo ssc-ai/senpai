@@ -765,6 +765,9 @@ def solve_rate_from_rate(
                 box_size=box_size,
                 pad_size=1,  # Light dilation to catch edges without over-masking
                 logger=logger,
+                # beside the masked zero-shift peak, the window's scale removes nothing and the
+                # next try would propose this peak again
+                scale_to_peak_if_empty=True,
             )
 
             logger.info(

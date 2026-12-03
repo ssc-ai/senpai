@@ -330,6 +330,7 @@ def remove_streak_at_point_robust(
     thresholds: list[float] = None,
     pad_size: int = 2,
     logger=None,
+    scale_to_peak_if_empty: bool = False,
 ) -> tuple[np.ndarray, dict]:
     """
     Remove a streak using robust connected component analysis.
@@ -350,6 +351,12 @@ def remove_streak_at_point_robust(
                    Defaults to [0.15, 0.25, 0.35, 0.45] (lower = more aggressive)
         pad_size: Number of dilation iterations to expand the mask (default 2)
         logger: Optional logger for debug output
+        scale_to_peak_if_empty: When the start point is below every threshold at the window's
+                   scale, so nothing would be removed, scale the thresholds to the start point's
+                   value instead (0 at the window's minimum, 1 at the start point). For a search
+                   that proposes the maximum of an image it has masked something brighter out of,
+                   which would otherwise propose the same point again. Removals the window's
+                   scale already makes are unchanged.
 
     Returns:
         tuple: (modified image, info dict with removal statistics)
@@ -407,6 +414,17 @@ def remove_streak_at_point_robust(
                 f"Center point ({local_y}, {local_x}) outside local region bounds"
             )
         return image, {"num_pixels": 0, "thresholds_tried": 0}
+
+    # Near the centre of a cross-correlation the window's highest value is usually the zero-shift
+    # peak the search masked out, which puts a peak the search proposed below every threshold.
+    peak = local_region[local_y, local_x]
+    if (
+        scale_to_peak_if_empty
+        and thresholds
+        and normalized_region[local_y, local_x] <= min(thresholds)
+        and peak > region_min
+    ):
+        normalized_region = (local_region - region_min) / (peak - region_min)
 
     # Accumulate mask across all thresholds
     combined_mask = np.zeros_like(normalized_region, dtype=bool)
