@@ -427,6 +427,11 @@ class ChainGateConfig(BaseModel):
     min_rate_deviation_px_s: float = Field(
         default=3.0, description="Absolute deviation floor (px/s) so slow chains aren't over-gated"
     )
+    retry_predicted_shift: bool = Field(
+        default=True,
+        description="When a rate-rate search finds no validated shift, or ends on one the chain "
+        "contradicts, try the shift the accepted chain predicts (validated like any other)",
+    )
 
 
 class ExposureTimeConfig(BaseModel):

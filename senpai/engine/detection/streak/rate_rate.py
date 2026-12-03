@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -189,9 +190,106 @@ def cc_downsample_factor(
     return f
 
 
+@dataclass(frozen=True)
+class ChainPrior:
+    """The shift the accepted rate-to-rate chain predicts for one hop.
+
+    Under rate tracking the stars drift at a nearly constant rate, so once a few rate-to-rate hops
+    are accepted, the next hop's shift is predictable: the chain's median drift rate times the hop's
+    signed time gap. ``shift`` is in ``FrameShift`` convention (``x_shift``, ``y_shift``) and
+    ``tolerance_px`` is the chain-consistency gate's allowed deviation scaled to this gap, so
+    ``consistent`` agrees with the gate in ``frame_shift.enforce_chain_consistency``.
+    """
+
+    shift: tuple[float, float]
+    tolerance_px: float
+    n_hops: int
+
+    def consistent(self, x_shift: float, y_shift: float) -> bool:
+        dx, dy = x_shift - self.shift[0], y_shift - self.shift[1]
+        reversed_dir = x_shift * self.shift[0] + y_shift * self.shift[1] < 0
+        return float(np.hypot(dx, dy)) <= self.tolerance_px and not reversed_dir
+
+
+def validate_chain_prior(
+    rate_frame_a: RateTrackFrame,
+    rate_frame_b: RateTrackFrame,
+    prior: ChainPrior,
+    fwhm_exclusion: float,
+) -> np.ndarray | None:
+    """Try the chain-predicted shift for a hop; return it (solver convention) if it validates.
+
+    The prediction is refined against the stars like a correlation peak, then validated like any
+    other try. The validator scores control shifts a few pixels to either side, and a prediction a
+    few pixels off can lose to a control that sits on the true peak. So when the best control beat
+    the prediction and the chain agrees with it, validation is run once more, centred on it.
+    Nothing is accepted that has not validated and does not agree with the chain.
+    """
+    catalog_stars = rate_frame_a.starfield.catalog_stars
+    # FrameShift stores the solver's shift less one pixel on each axis; undo that here
+    predicted = np.array(prior.shift, dtype=float) + 1.0
+    refined = refine_correlation_shift_by_global_shift(
+        rate_frame_a, rate_frame_b, rate_frame_a.streak, predicted
+    )
+    candidate = refined if prior.consistent(refined[0] - 1, refined[1] - 1) else predicted
+    logger.info(
+        "Chain prior for hop %d->%d: predicted (%.1f, %.1f) from %d accepted rate-to-rate hops, "
+        "trying (%.1f, %.1f)",
+        rate_frame_a.index, rate_frame_b.index, predicted[0], predicted[1], prior.n_hops,
+        candidate[0], candidate[1],
+    )
+    for attempt in (1, 2):
+        details: dict = {}
+        valid, correlation, _, correction = validate_proposed_shift(
+            rate_frame_b,
+            rate_frame_a,
+            candidate[0],
+            candidate[1],
+            catalog_stars,
+            fwhm_exclusion=fwhm_exclusion,
+            trial=90 + attempt,
+            details=details,
+        )
+        if valid:
+            logger.info(
+                "Chain prior for hop %d->%d validated at (%.1f, %.1f), corr=%.3f",
+                rate_frame_a.index, rate_frame_b.index, candidate[0], candidate[1], correlation,
+            )
+            return candidate - np.array(correction, dtype=float)
+        best = details.get("best_shift")
+        if (
+            attempt == 2
+            or best is None
+            or details.get("best_is_proposed", True)
+            or not prior.consistent(best[0] - 1, best[1] - 1)
+        ):
+            break
+        logger.info(
+            "Chain prior for hop %d->%d: control (%.1f, %.1f) scored %.3f against %.3f and agrees "
+            "with the chain; validating centred on it",
+            rate_frame_a.index, rate_frame_b.index, best[0], best[1],
+            details.get("best_correlation", float("nan")), correlation,
+        )
+        candidate = np.array(best, dtype=float)
+    logger.info(
+        "Chain prior for hop %d->%d did not validate", rate_frame_a.index, rate_frame_b.index
+    )
+    return None
+
+
 def solve_rate_from_rate(
-    rate_frame_a: RateTrackFrame, rate_frame_b: RateTrackFrame, frame_shift: FrameShift
+    rate_frame_a: RateTrackFrame,
+    rate_frame_b: RateTrackFrame,
+    frame_shift: FrameShift,
+    chain_prior: ChainPrior | None = None,
 ) -> None:
+    """Solve a rate-to-rate hop by cross-correlating the two frames.
+
+    Args:
+        chain_prior: the shift the accepted chain predicts for this hop (see ``ChainPrior``). When
+            the search finds no validated shift, or ends on one the chain contradicts, the
+            prediction is tried before the hop is given up or handed to the chain gate.
+    """
     # Return the modified object
 
     # Only the SOURCE frame needs a starfield: this solver reads
@@ -673,6 +771,27 @@ def solve_rate_from_rate(
                 f"Removed {removal_info['num_pixels']} pixels using robust method "
                 f"(before dilation: {removal_info.get('num_pixels_before_dilation', 'N/A')})"
             )
+
+    # A search that found no validated shift, or that ends on one the accepted chain contradicts,
+    # loses the hop: the first is given up below, the second is rejected by the chain gate. When
+    # the chain predicts this hop's shift, try that before either happens.
+    if chain_prior is not None:
+        adopted = valid or best_correlation_score > 0.7
+        if (
+            best_shift is None
+            or not adopted
+            or not chain_prior.consistent(best_shift[0] - 1, best_shift[1] - 1)
+        ):
+            prior_shift = validate_chain_prior(
+                rate_frame_a,
+                rate_frame_b,
+                chain_prior,
+                fwhm_exclusion=3 * (rate_frame_a.seeing.pixel_fwhm if rate_frame_a.seeing else 4.0),
+            )
+            if prior_shift is not None:
+                best_shift = prior_shift
+                shift_rate_to_rate_xy = prior_shift.copy()
+                valid = True
 
     # If we never found a valid shift, mark the frame_shift as invalid
     if not valid:
