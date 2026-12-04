@@ -108,9 +108,10 @@ def _deviation_threshold(median_rate: np.ndarray) -> float:
 def chain_prior(senpai_run: SenpaiRun, frame_shift: FrameShift) -> ChainPrior | None:
     """The shift the accepted rate-to-rate chain predicts for a rate-to-rate hop, or None.
 
-    None unless the chain gate and its predicted-shift retry are enabled and the gate itself would
-    judge this hop: both frames rate frames, timestamps on both, and at least
-    ``chain_gate.min_history_hops`` accepted rate-to-rate hops.
+    None unless the chain gate and its predicted-shift retry are enabled, both frames are rate frames
+    with timestamps, and at least ``chain_gate.retry_min_history_hops`` rate-to-rate hops are
+    accepted. A prediction from fewer than ``chain_gate.min_history_hops`` (the gate's own history)
+    only rescues a hop whose search validated nothing; see ``ChainPrior.may_replace_validated``.
     """
     gate = get_config().chain_gate
     if not (gate.enable and gate.retry_predicted_shift):
@@ -125,7 +126,7 @@ def chain_prior(senpai_run: SenpaiRun, frame_shift: FrameShift) -> ChainPrior | 
     if abs(dt) < 0.1:
         return None
     history = _rate_hop_history(senpai_run, frame_shift)
-    if len(history) < gate.min_history_hops:
+    if len(history) < max(gate.retry_min_history_hops, 1):
         return None
     median_rate = np.median(np.array(history), axis=0)
     return ChainPrior(

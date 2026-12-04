@@ -432,6 +432,12 @@ class ChainGateConfig(BaseModel):
         description="When a rate-rate search finds no validated shift, or ends on one the chain "
         "contradicts, try the shift the accepted chain predicts (validated like any other)",
     )
+    retry_min_history_hops: int = Field(
+        default=1,
+        description="Accepted rate-rate hops required before a hop whose search validated nothing is "
+        "retried at the shift the chain predicts. Below min_history_hops the prediction never replaces "
+        "a validated shift",
+    )
 
 
 class ExposureTimeConfig(BaseModel):

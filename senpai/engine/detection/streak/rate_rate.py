@@ -210,6 +210,13 @@ class ChainPrior:
         reversed_dir = x_shift * self.shift[0] + y_shift * self.shift[1] < 0
         return float(np.hypot(dx, dy)) <= self.tolerance_px and not reversed_dir
 
+    @property
+    def may_replace_validated(self) -> bool:
+        """Whether the prediction may replace a shift the search validated: only from the gate's own
+        history. A prediction from fewer hops (one, say) may itself rest on a wrong hop, so it only
+        rescues a hop whose search validated nothing."""
+        return self.n_hops >= get_config().chain_gate.min_history_hops
+
 
 def validate_chain_prior(
     rate_frame_a: RateTrackFrame,
@@ -784,7 +791,7 @@ def solve_rate_from_rate(
             best_shift is None
             or not adopted
             or not chain_prior.consistent(best_shift[0] - 1, best_shift[1] - 1)
-        ):
+        ) and (chain_prior.may_replace_validated or not valid):
             prior_shift = validate_chain_prior(
                 rate_frame_a,
                 rate_frame_b,

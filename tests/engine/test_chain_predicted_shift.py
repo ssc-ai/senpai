@@ -74,9 +74,9 @@ def test_a_hop_back_in_time_is_predicted_with_the_sign_of_its_gap():
     assert prior.shift == pytest.approx((-31.0, 0.0))
 
 
-def test_no_prediction_until_the_gate_would_judge_the_hop():
-    one_hop = [_accepted(1, 2, 31.0, 0.0)]
-    assert chain_prior(_run(one_hop), FrameShift(source_index=2, target_index=3)) is None
+def test_no_prediction_without_an_accepted_rate_to_rate_hop_or_for_a_hop_that_is_not_one():
+    # one hop predicts, but only to rescue a failed search (test_chain_prior_one_hop.py)
+    assert chain_prior(_run([_accepted(0, 1, 5.0, 0.0)]), FrameShift(source_index=1, target_index=2)) is None
     two_hops = [_accepted(1, 2, 31.0, 0.0), _accepted(2, 3, 31.0, 0.0)]
     assert chain_prior(_run(two_hops), FrameShift(source_index=0, target_index=4)) is None  # not rate -> rate
 
