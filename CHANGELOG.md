@@ -26,6 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (default `0.15`) and **`streak.length_candidate_max_score_px`** (default `10`): when another
   estimate replaces the previous measurement. It needs at least 5 measured star trails, a score of at
   most 10 px, and a score at least 15% lower than the previous measurement's.
+- **`chain_gate.retry_predicted_shift`** (default `true`) and **`chain_gate.retry_min_history_hops`**
+  (default `1`): a rate-to-rate hop that would otherwise be lost is retried at the shift the
+  collect's accepted rate-to-rate hops predict (see Fixed). `retry_min_history_hops` is how many
+  accepted hops the retry needs; `retry_predicted_shift: false` turns it off.
 
 ### Changed
 
@@ -92,6 +96,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of truth; one of them had lost that frame. On MDP v2 it adds 11 true
   positives and 17 correlated observations with no new false positives, and the
   calibration-satellite RMS falls from 2.72" to 2.61". MDP v1 is unchanged.
+- **Rate-to-rate hops are lost less often.** Under rate tracking the stars
+  drift across the frames at a nearly constant rate, and a hop that fails takes
+  the WCS of every frame behind it. Four changes:
+  - **A hop that would be lost is retried at the shift the chain predicts**:
+    the median accepted rate-to-rate drift times the hop's gap. This applies
+    when the search validates nothing, or validates a shift the
+    chain-consistency gate rejects. The prediction is refined against the stars
+    and validated like a correlation peak, and kept only if it validates and
+    agrees with the chain. With fewer accepted hops than the gate's own history
+    (`min_history_hops`), it only rescues a hop that validated nothing and never
+    replaces a validated shift: on MDP data a collect's first rate-to-rate hop
+    validated a wrong shift, and the next hop then validated the true one.
+  - **A failed correlation peak beside the masked zero-shift peak is now
+    removed.** Its removal was scaled to the window's highest value, usually
+    the zero-shift peak, so it often removed nothing and the next try proposed
+    the same peak: on the simulated clouds benchmark 50 of 434 rate-to-rate
+    removals removed nothing, and one hop tried the same wrong shift ten times.
+    Removals that already removed something are unchanged.
+  - **The shift the reached frame's streak implies is tried both ways along
+    the streak.** A streak's angle is a line, and only one way was tried; on
+    every MDP hop examined it was the wrong one. The streak's own direction is
+    adopted as before. The other way is adopted only when it validates better
+    than the searched shift, because a streak measured short can validate that
+    way too.
+  - **Streak lengths are reconciled with rate-to-rate drift only.** The
+    sidereal-to-rate hop spans the change of tracking mode, so its shift is not
+    a drift rate (the chain-consistency gate already exempts it). At the first
+    rate frame it was the only hop in the chain, so it replaced correct streak
+    lengths, including the one the anchor-hop estimates (#31) had chosen: on a
+    simulated 16 px/s collect, 48 px became 26.5 px.
+
+  On MDP v2 they add 26 true positives and 34 correlated observations, and the
+  calibration-satellite RMS falls from 2.61" to 1.84". Validated rate frames
+  whose WCS puts the target more than 5" from truth fall from 62 to 21. They
+  also add 3 false positives, from the detector's false-detection rate on the
+  frames the hops now reach, and 5 observations that form tracks that do not
+  correlate, on two collects whose rate frames all fail WCS validation. On
+  MDP v1 they add 17 true positives, 22 correlated observations and 3 false
+  positives, all three on newly reached frames, and the RMS falls from 0.95"
+  to 0.92". On the simulated clouds benchmark 566 frames pass strict, against
+  532.
 
 ## [2.9.2] - 2026-11-03
 
