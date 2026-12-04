@@ -5,6 +5,11 @@ either way along the streak. Only one way was tried. On MDP data the tried shift
 of the true one on every hop looked at, it never validated, and the hop kept a wrong shift that had: a
 hop validated (-74, 103) at correlation 0.61 and tried (-39.6, 33.7), where the true shift was about
 (43, -35); the chain behind it lost its WCS.
+
+The other way along the line is a second guess at the same streak, so it is adopted only when it validates
+better than the shift the search validated. The streak's own direction keeps its rule (validated, and at
+least 0.8x the search's correlation): adopting the other way on that rule replaced a correct shift (0.649)
+with one a streak measured 30% short implied (0.635), and the chain behind it went 16" wrong.
 """
 
 from __future__ import annotations
@@ -37,9 +42,9 @@ def _pair():
     return a, b
 
 
-def _hop(monkeypatch, true_shift_from_first, true_validates=True):
+def _hop(monkeypatch, true_shift_from_first, true_validates=True, true_correlation=0.95):
     """Run one hop. The search's first try validates (a wrong shift, correlation 0.6). The true shift,
-    chosen from that first try, validates at 0.95 and nothing else does. The measured streak lies along
+    chosen from that first try, validates at ``true_correlation`` and nothing else does. The measured streak lies along
     the true shift's line, with the length that implies its magnitude."""
     state = {}
 
@@ -50,7 +55,7 @@ def _hop(monkeypatch, true_shift_from_first, true_validates=True):
             state["true"] = true_shift_from_first(shift)
             return True, 0.6, None, (0.0, 0.0)
         if true_validates and np.linalg.norm(shift - state["true"]) < 2.0:
-            return True, 0.95, None, (0.0, 0.0)
+            return True, true_correlation, None, (0.0, 0.0)
         return False, 0.1, None, (0.0, 0.0)
 
     def streak(*args, **kwargs):
@@ -92,3 +97,15 @@ def test_a_true_shift_along_the_streak_angle_is_still_found(monkeypatch):
 def test_when_neither_way_validates_the_hop_keeps_its_validated_shift(monkeypatch):
     shift, state = _hop(monkeypatch, _perpendicular(-1), true_validates=False)
     assert (shift.x_shift, shift.y_shift) == pytest.approx((state["first"][0] - 1, state["first"][1] - 1), abs=0.5)
+
+
+def test_the_other_way_along_the_streak_must_validate_better_than_the_searched_shift(monkeypatch):
+    # validated, and above 0.8x the search's 0.6, but below it
+    shift, state = _hop(monkeypatch, _perpendicular(-1), true_correlation=0.55)
+    assert (shift.x_shift, shift.y_shift) == pytest.approx((state["first"][0] - 1, state["first"][1] - 1), abs=0.5)
+
+
+def test_the_streaks_own_direction_keeps_its_rule(monkeypatch):
+    # as before: validated and above 0.8x the search's correlation is enough
+    shift, state = _hop(monkeypatch, _perpendicular(+1), true_correlation=0.55)
+    assert (shift.x_shift, shift.y_shift) == pytest.approx((state["true"][0] - 1, state["true"][1] - 1), abs=0.5)

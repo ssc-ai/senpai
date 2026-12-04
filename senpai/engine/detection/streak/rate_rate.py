@@ -896,8 +896,7 @@ def solve_rate_from_rate(
         )
         # Shift implied by the trusted streak: rate (len / exposure) over the gap,
         # along the streak orientation. The orientation is a line ([0, 180)) and the gap
-        # an absolute value, so the shift may point either way along it: try both, and
-        # keep the one that validates better.
+        # an absolute value, so the shift may point either way along it.
         expected_rate_per_second = fe.length / rate_b_exposure_time
         expected_shift_magnitude = expected_rate_per_second * frame_exposure_gap_seconds
         expected_rotation_rad = np.deg2rad(fe.rotation)
@@ -905,8 +904,7 @@ def solve_rate_from_rate(
             [np.cos(expected_rotation_rad), np.sin(expected_rotation_rad)]
         )
 
-        tries = []
-        for direction in (along, -along):
+        def try_direction(direction):
             valid_d, correlation_d, _, correction_d = validate_proposed_shift(
                 rate_frame_b,
                 rate_frame_a,
@@ -916,14 +914,22 @@ def solve_rate_from_rate(
                 fwhm_exclusion=3 * (rate_frame_a.seeing.pixel_fwhm if rate_frame_a.seeing else 4.0),
                 trial=999,
             )
-            tries.append((bool(valid_d), correlation_d, direction, correction_d))
-        expected_valid, expected_correlation, expected_direction, expected_shift_correction = max(
-            tries, key=lambda t: (t[0], t[1])
-        )
-        expected_shift_x, expected_shift_y = expected_direction
+            return bool(valid_d), correlation_d, direction, correction_d
+
         # Bias toward the streak-derived shift (>= 0.8x current correlation) — we
         # trust the streak — but require it to actually validate against the stars.
-        if expected_valid and expected_correlation > 0.8 * best_correlation_score:
+        expected_valid, expected_correlation, expected_direction, expected_shift_correction = try_direction(along)
+        adopt = expected_valid and expected_correlation > 0.8 * best_correlation_score
+        if not adopt:
+            # The other way along the line is a second guess at the same streak, so it must
+            # validate better than the searched shift: on the 0.8x rule a streak measured 30%
+            # short replaced a correct shift (0.649) with a wrong one (0.635).
+            reverse = try_direction(-along)
+            if reverse[0] and reverse[1] > best_correlation_score:
+                expected_valid, expected_correlation, expected_direction, expected_shift_correction = reverse
+                adopt = True
+        expected_shift_x, expected_shift_y = expected_direction
+        if adopt:
             logger.info(
                 f"Adopting streak-derived shift (corr {expected_correlation:.3f} vs "
                 f"{best_correlation_score:.3f})"
