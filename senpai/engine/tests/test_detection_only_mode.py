@@ -344,7 +344,7 @@ def test_collect_detect_mode_completes_without_a_wcs(
     def _unreachable(*args, **kwargs):  # pragma: no cover - the assertion is the point
         raise AssertionError("post-solve stage ran in detect mode")
 
-    monkeypatch.setattr(collect_mod, "solve_shift", _unreachable)
+    monkeypatch.setattr(collect_mod, "solve_anchor_hop", _unreachable)
     monkeypatch.setattr(collect_mod, "refine_sidereal_frame", _unreachable)
 
     senpai_run = collect_mod.process_senpai_collect(
@@ -468,7 +468,7 @@ def test_collect_override_runs_a_sweep_while_config_stays_full(
     def _unreachable(*args, **kwargs):  # pragma: no cover - the assertion is the point
         raise AssertionError("post-solve stage ran for an overridden detect batch")
 
-    monkeypatch.setattr(collect_mod, "solve_shift", _unreachable)
+    monkeypatch.setattr(collect_mod, "solve_anchor_hop", _unreachable)
     monkeypatch.setattr(collect_mod, "refine_sidereal_frame", _unreachable)
 
     senpai_run = collect_mod.process_senpai_collect(

@@ -6,6 +6,138 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.9.3] - 2026-12-01
+
+### Added
+
+- **`astrometry.verify_solution`** (default `true`), passed to astroeasy. It turns astrometry.net's
+  verify/re-tweak step on or off from configuration. Set it `false` to keep the solve's own,
+  unverified solution.
+- **`validation.max_shift_trials`** (default `10`, the previous hardcoded value): how many shift
+  candidates each frame-to-frame search (sidereal -> rate, rate -> rate) tries before giving up on the
+  hop. The correct shift can sit behind a sign-flipped decoy and side-lobes of peaks already tried, and
+  a failed hop takes the WCS of the frames after it. On MDP v2 a budget of 25 rescued 91 of 391
+  exhausted hops, for about 30 more correlated observations at almost no run-time cost.
+- **`streak.length_candidates`** (default `["image", "header", "image_seeded"]`): the streak
+  estimates the sidereal -> rate hop compares (see Fixed). `["image"]` alone is the previous
+  behaviour. A new estimator is one function registered in
+  `senpai.engine.detection.streak.length_candidates`.
+- **`streak.length_candidate_min_stars`** (default `5`), **`streak.length_candidate_min_gain`**
+  (default `0.15`) and **`streak.length_candidate_max_score_px`** (default `10`): when another
+  estimate replaces the previous measurement. It needs at least 5 measured star trails, a score of at
+  most 10 px, and a score at least 15% lower than the previous measurement's.
+- **`chain_gate.retry_predicted_shift`** (default `true`) and **`chain_gate.retry_min_history_hops`**
+  (default `1`): a rate-to-rate hop that would otherwise be lost is retried at the shift the
+  collect's accepted rate-to-rate hops predict (see Fixed). `retry_min_history_hops` is how many
+  accepted hops the retry needs; `retry_predicted_shift: false` turns it off.
+
+### Changed
+
+- **Requires astroeasy 1.3** (`astroeasy~=1.3.0`). astroeasy 1.3 gives its verify
+  step the same `astrometry.cfg` as the solve. Before, the verify step read
+  solve-field's default config, so whether it re-tweaked the WCS depended on the
+  host, and identical inputs gave cold solutions up to a pixel apart. It also pins
+  astrometry.net 0.99 and refuses any other release. The narrow pin is what carries
+  that guarantee to senpai: a given senpai release solves with one astrometry.net
+  release on every host.
+
+### Fixed
+
+- **Rate-frame WCS is no longer shifted by half a pixel.** `rectangle_pyramoid`
+  sized its grid without forcing an odd size, so an even dimension put the
+  kernel's centre between two pixels and the `mode="same"` convolution that
+  rate-frame refinement measures stars on moved every star by +0.5 px on that
+  axis. The refit carried the half pixel into the WCS, on whichever axes the
+  measured trail length and FWHM made even, so it changed from frame to frame
+  within a collect. On a simulated GEO rate-track run 84% of rate frames were
+  shifted on at least one axis (0.62" on one, 0.88" on both); every rate-frame
+  WCS of the same collects now sits within 0.16 px of the truth star field.
+  The kernel is now always odd-sized, as `sidereal_kernel` and
+  `streak_matched_kernel` already were.
+- **Refinement drops stars found on the edge of their search window, and moves
+  the windows when most of them miss their stars in the same direction.** A
+  rate-frame WCS that started more than 10 px off along the trails used to be
+  kept a few pixels off.
+  Refinement looks for each star within 10 px of its predicted position. Past
+  that, every window missed its star, every argmax landed on the window border,
+  all stars reported the same clipped shift, and the refit kept the start error
+  minus 10 px, stamped `KERNEL_REFINED_WCS`. The global shift that runs first
+  did not catch it: it pairs bright maxima with the full catalog by assignment,
+  and on a dense field each maximum takes a nearby faint star, so it reads near
+  zero. Refinement now checks the search windows on the 50 brightest stars.
+  When most sit on their border and the border hits point the same way, the
+  mark of a displaced WCS, it walks every window by the median border shift (up
+  to four steps) before refitting; a frame whose windows never reach the stars
+  is not refitted and is marked `REFINED_UNVALIDATED_WCS`. Border hits that
+  scatter in direction are stars the frame does not show: under heavy cloud they
+  are a majority with the WCS already right, so the windows stay where they are.
+  Stars whose peak sits on the window border are dropped from the refit. On the
+  simulated collect that showed it, the first rate frame reached from the
+  sidereal anchor went from 5.4 px off to 0.1 px.
+- **The hop from the sidereal anchor tries other streak lengths besides the one
+  it measures, and keeps that one unless another clearly scores better** (#31).
+  The measured length could come from the rate-tracked target. That hop measured the rate
+  frame's streak with no prior. With long trails the extraction's seed locked
+  onto the target, a bright point at the boresight, and the cutout sized from it
+  truncated every trail. The truncated length became the kernel refinement
+  convolves with, and the frame's WCS slid along the trails: in 2.8.2, 85 px
+  trails measured 47 px and the target's position came out 3.9" off. 2.9.2's
+  seed-consistency check rescues such a frame only when the seed's arbitrary
+  angle happens to fail it. The hop now tries several estimates: the previous
+  measurement, the header track rate × exposure / plate scale, and the image
+  measurement seeded with that length. It solves the hop and refines the frame
+  with each on a copy, scores each refined WCS against the star trails in the
+  image, and keeps the best one's solve rather than solving the hop again.
+  Another estimate replaces the previous measurement only when it scores at
+  least 15% better: a different streak changes every hop chained after it, and
+  five of the seven MDP collects that lost observations to another estimate had
+  chosen it by less than that. On three simulated collects at 0.527"/px every
+  rate frame now gets a WCS, the first one reached from the anchor within 0.47"
+  of truth; one of them had lost that frame. On MDP v2 it adds 11 true
+  positives and 17 correlated observations with no new false positives, and the
+  calibration-satellite RMS falls from 2.72" to 2.61". MDP v1 is unchanged.
+- **Rate-to-rate hops are lost less often.** Under rate tracking the stars
+  drift across the frames at a nearly constant rate, and a hop that fails takes
+  the WCS of every frame behind it. Four changes:
+  - **A hop that would be lost is retried at the shift the chain predicts**:
+    the median accepted rate-to-rate drift times the hop's gap. This applies
+    when the search validates nothing, or validates a shift the
+    chain-consistency gate rejects. The prediction is refined against the stars
+    and validated like a correlation peak, and kept only if it validates and
+    agrees with the chain. With fewer accepted hops than the gate's own history
+    (`min_history_hops`), it only rescues a hop that validated nothing and never
+    replaces a validated shift: on MDP data a collect's first rate-to-rate hop
+    validated a wrong shift, and the next hop then validated the true one.
+  - **A failed correlation peak beside the masked zero-shift peak is now
+    removed.** Its removal was scaled to the window's highest value, usually
+    the zero-shift peak, so it often removed nothing and the next try proposed
+    the same peak: on the simulated clouds benchmark 50 of 434 rate-to-rate
+    removals removed nothing, and one hop tried the same wrong shift ten times.
+    Removals that already removed something are unchanged.
+  - **The shift the reached frame's streak implies is tried both ways along
+    the streak.** A streak's angle is a line, and only one way was tried; on
+    every MDP hop examined it was the wrong one. The streak's own direction is
+    adopted as before. The other way is adopted only when it validates better
+    than the searched shift, because a streak measured short can validate that
+    way too.
+  - **Streak lengths are reconciled with rate-to-rate drift only.** The
+    sidereal-to-rate hop spans the change of tracking mode, so its shift is not
+    a drift rate (the chain-consistency gate already exempts it). At the first
+    rate frame it was the only hop in the chain, so it replaced correct streak
+    lengths, including the one the anchor-hop estimates (#31) had chosen: on a
+    simulated 16 px/s collect, 48 px became 26.5 px.
+
+  On MDP v2 they add 26 true positives and 34 correlated observations, and the
+  calibration-satellite RMS falls from 2.61" to 1.84". Validated rate frames
+  whose WCS puts the target more than 5" from truth fall from 62 to 21. They
+  also add 3 false positives, from the detector's false-detection rate on the
+  frames the hops now reach, and 5 observations that form tracks that do not
+  correlate, on two collects whose rate frames all fail WCS validation. On
+  MDP v1 they add 17 true positives, 22 correlated observations and 3 false
+  positives, all three on newly reached frames, and the RMS falls from 0.95"
+  to 0.92". On the simulated clouds benchmark 566 frames pass strict, against
+  532.
+
 ## [2.9.2] - 2026-11-03
 
 ### Fixed

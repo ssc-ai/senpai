@@ -271,6 +271,7 @@ def validate_shift_lightweight(
     trial: int = 1,
     streak_rotation_deg: float | None = None,
     fwhm_exclusion: float | None = None,
+    details: dict | None = None,
 ) -> tuple[bool, float, StreakMeasurement | None, tuple[float, float]]:
     """
     Lightweight validation using box statistics and random shift comparison.
@@ -285,6 +286,10 @@ def validate_shift_lightweight(
         streak_rotation_deg: Optional streak rotation in degrees (deprecated - use fwhm_exclusion instead)
         fwhm_exclusion: Exclusion radius perpendicular to shift direction (pixels)
                        Random samples will be placed at least this far from the shift line
+        details: if given, filled with the comparison behind the verdict once the control shifts
+                 have been scored: ``best_shift`` and ``best_correlation`` (raw) of the best-scoring
+                 shift tested, ``best_is_proposed``, and ``proposed_correlation``. Left empty when
+                 the shift is rejected before the controls run.
 
     Returns:
         tuple: (valid, correlation, streak_measurement, shift_correction)
@@ -687,6 +692,13 @@ def validate_shift_lightweight(
         logger.info("Proposed shift IS the best among all tested shifts")
     else:
         logger.info(f"Best shift is random trial #{best_idx}")
+    if details is not None:
+        details.update(
+            best_shift=(float(best_shift[0]), float(best_shift[1])),
+            best_correlation=float(best_corr_raw),
+            best_is_proposed=bool(best_idx == 0),
+            proposed_correlation=float(proposed_corr),
+        )
 
     # 4. Validate based on "near-best" criterion
     # Accept if proposed is within a few percent of the best AND has reasonable absolute correlation
@@ -957,6 +969,7 @@ def validate_proposed_shift(
     trial: int = 1,
     streak_rotation_deg: float | None = None,
     fwhm_exclusion: float | None = None,
+    details: dict | None = None,
 ) -> tuple[bool, float, StreakMeasurement | None, tuple[float, float]]:
     """
     Validate proposed shift via lightweight box-based correlation.
@@ -970,6 +983,7 @@ def validate_proposed_shift(
         trial: Trial number for debugging
         streak_rotation_deg: Optional streak rotation in degrees (deprecated)
         fwhm_exclusion: Exclusion radius perpendicular to shift direction (pixels)
+        details: see ``validate_shift_lightweight``
 
     Returns:
         tuple: (valid, correlation, streak_measurement, shift_correction)
@@ -984,5 +998,6 @@ def validate_proposed_shift(
         trial,
         streak_rotation_deg,
         fwhm_exclusion,
+        details=details,
     )
 

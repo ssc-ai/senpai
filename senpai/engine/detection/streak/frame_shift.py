@@ -3,12 +3,13 @@ import logging
 import numpy as np
 
 from senpai.core.config import get_config
-from senpai.engine.detection.streak.rate_rate import solve_rate_from_rate
+from senpai.engine.detection.streak.rate_rate import ChainPrior, solve_rate_from_rate
 from senpai.engine.detection.streak.rate_sidereal import solve_rate_from_sidereal
 from senpai.engine.detection.streak.sidereal_sidereal import solve_sidereal_from_sidereal
 from senpai.engine.detection.streak.validation import validate_proposed_shift
 from senpai.engine.models.images import ProcessedFitsImage
 from senpai.engine.models.senpai import FrameShift, RateTrackFrame, SenpaiRun, SiderealFrame
+from senpai.engine.models.streak_measurement import StreakMeasurement
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +20,18 @@ def preprocess_for_shift(frame: ProcessedFitsImage) -> None:
     logger.debug("Preprocessing already applied at frame load time")
 
 
-def solve_shift(senpai_run: SenpaiRun, frame_shift: FrameShift) -> None:
+def solve_shift(
+    senpai_run: SenpaiRun,
+    frame_shift: FrameShift,
+    streak_override: StreakMeasurement | None = None,
+) -> None:
+    """Solve one hop of the frame chain.
+
+    Args:
+        streak_override: for a sidereal-to-rate hop, the rate-frame streak to use instead of
+            extracting one (see ``senpai.engine.processing.streak_candidates``). Ignored for the
+            other hop types.
+    """
     frame_source = senpai_run.get_frame_by_index(frame_shift.source_index)
     frame_target = senpai_run.get_frame_by_index(frame_shift.target_index)
 
@@ -47,7 +59,12 @@ def solve_shift(senpai_run: SenpaiRun, frame_shift: FrameShift) -> None:
 
     logger.info(f"Solving shift from {frame_source.index} to {frame_target.index} ({solve_type})")
 
-    solver(frame_source, frame_target, frame_shift)
+    if streak_override is not None and solve_type == "sidereal to rate":
+        solver(frame_source, frame_target, frame_shift, streak_override=streak_override)
+    elif solve_type == "rate to rate":
+        solver(frame_source, frame_target, frame_shift, chain_prior=chain_prior(senpai_run, frame_shift))
+    else:
+        solver(frame_source, frame_target, frame_shift)
 
 
 def _hop_rate(senpai_run: SenpaiRun, shift: FrameShift) -> tuple[float, float] | None:
@@ -64,6 +81,59 @@ def _hop_rate(senpai_run: SenpaiRun, shift: FrameShift) -> tuple[float, float] |
     if abs(dt) < 0.1:
         return None
     return shift.x_shift / dt, shift.y_shift / dt
+
+
+def _rate_hop_history(senpai_run: SenpaiRun, exclude: FrameShift) -> list[tuple[float, float]]:
+    """Drift rates (px/s) of the accepted rate-to-rate hops, other than *exclude*."""
+    history = []
+    for prior in senpai_run.frame_shifts:
+        if prior is exclude or not (prior.processed and prior.is_valid):
+            continue
+        a = senpai_run.get_frame_by_index(prior.source_index)
+        b = senpai_run.get_frame_by_index(prior.target_index)
+        if not (isinstance(a, RateTrackFrame) and isinstance(b, RateTrackFrame)):
+            continue
+        rate = _hop_rate(senpai_run, prior)
+        if rate is not None:
+            history.append(rate)
+    return history
+
+
+def _deviation_threshold(median_rate: np.ndarray) -> float:
+    """The chain gate's allowed deviation from the median drift rate (px/s)."""
+    gate = get_config().chain_gate
+    return max(gate.max_rate_deviation_fraction * float(np.hypot(*median_rate)), gate.min_rate_deviation_px_s)
+
+
+def chain_prior(senpai_run: SenpaiRun, frame_shift: FrameShift) -> ChainPrior | None:
+    """The shift the accepted rate-to-rate chain predicts for a rate-to-rate hop, or None.
+
+    None unless the chain gate and its predicted-shift retry are enabled, both frames are rate frames
+    with timestamps, and at least ``chain_gate.retry_min_history_hops`` rate-to-rate hops are
+    accepted. A prediction from fewer than ``chain_gate.min_history_hops`` (the gate's own history)
+    only rescues a hop whose search validated nothing; see ``ChainPrior.may_replace_validated``.
+    """
+    gate = get_config().chain_gate
+    if not (gate.enable and gate.retry_predicted_shift):
+        return None
+    source = senpai_run.get_frame_by_index(frame_shift.source_index)
+    target = senpai_run.get_frame_by_index(frame_shift.target_index)
+    if not (isinstance(source, RateTrackFrame) and isinstance(target, RateTrackFrame)):
+        return None
+    if source.timestamp is None or target.timestamp is None:
+        return None
+    dt = (target.timestamp - source.timestamp).total_seconds()
+    if abs(dt) < 0.1:
+        return None
+    history = _rate_hop_history(senpai_run, frame_shift)
+    if len(history) < max(gate.retry_min_history_hops, 1):
+        return None
+    median_rate = np.median(np.array(history), axis=0)
+    return ChainPrior(
+        shift=(float(median_rate[0] * dt), float(median_rate[1] * dt)),
+        tolerance_px=_deviation_threshold(median_rate) * abs(dt),
+        n_hops=len(history),
+    )
 
 
 def enforce_chain_consistency(senpai_run: SenpaiRun, frame_shift: FrameShift) -> None:
@@ -88,17 +158,7 @@ def enforce_chain_consistency(senpai_run: SenpaiRun, frame_shift: FrameShift) ->
     if not (isinstance(source, RateTrackFrame) and isinstance(target, RateTrackFrame)):
         return
 
-    history = []
-    for prior in senpai_run.frame_shifts:
-        if prior is frame_shift or not (prior.processed and prior.is_valid):
-            continue
-        a = senpai_run.get_frame_by_index(prior.source_index)
-        b = senpai_run.get_frame_by_index(prior.target_index)
-        if not (isinstance(a, RateTrackFrame) and isinstance(b, RateTrackFrame)):
-            continue
-        rate = _hop_rate(senpai_run, prior)
-        if rate is not None:
-            history.append(rate)
+    history = _rate_hop_history(senpai_run, frame_shift)
 
     if len(history) < gate.min_history_hops:
         return
@@ -108,8 +168,7 @@ def enforce_chain_consistency(senpai_run: SenpaiRun, frame_shift: FrameShift) ->
         return
 
     median_rate = np.median(np.array(history), axis=0)
-    median_mag = float(np.hypot(*median_rate))
-    threshold = max(gate.max_rate_deviation_fraction * median_mag, gate.min_rate_deviation_px_s)
+    threshold = _deviation_threshold(median_rate)
 
     def consistent(v: tuple[float, float]) -> bool:
         deviation = float(np.hypot(v[0] - median_rate[0], v[1] - median_rate[1]))

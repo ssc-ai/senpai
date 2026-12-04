@@ -123,6 +123,13 @@ class AstrometryConfig(BaseModel):
         default=True,
         description="Enable SIP refit after initial solve using catalog stars for better edge distortion fitting",
     )
+    verify_solution: bool = Field(
+        default=True,
+        description="Run astrometry.net's verify/re-tweak step after a solve (astroeasy "
+        "`verify_solution`). It re-fits the solution against the deepest index covering the field, "
+        "which usually tightens it; the reference-star list is the solve's either way. Set false "
+        "to keep the solve's own, unverified solution.",
+    )
 
 
 class StarCatalogConfig(BaseModel):
@@ -263,6 +270,42 @@ class StreakDetectionConfig(BaseModel):
         description="Misalignment between streak axis and drift axis beyond "
         "which the extracted angle is replaced",
     )
+    length_candidates: list[str] = Field(
+        default=["image", "header", "image_seeded"],
+        description="Streak-length estimators tried on the sidereal-to-rate anchor hop, in "
+        "order. Each distinct estimate is used to solve the hop and refine the rate frame's "
+        "WCS, and the WCS that sits best on the star trails in the image is kept (ties go to "
+        "the earlier estimator). Registered estimators: 'image' (measured from the rate frame, "
+        "no prior), 'header' (track rate x exposure / plate scale), 'cross_correlation' (the "
+        "trail in the sidereal x rate cross-correlation), 'image_seeded' (measured from the "
+        "rate frame with the header length as its seed). ['image'] alone is the previous "
+        "behaviour: one unseeded extraction, no comparison. 'cross_correlation' is registered "
+        "but not in the default: confined only by the header-derived search radius (wider than "
+        "the frame on the case it was built for), it read 5.8-6.4 px for 85 px trails and its "
+        "shift never validated.",
+    )
+    length_candidate_min_stars: int = Field(
+        default=5,
+        description="Fewest measured star trails for a candidate to replace the previous path. "
+        "The previous path's own score counts however few trails it rests on.",
+    )
+    length_candidate_min_gain: float = Field(
+        default=0.15,
+        ge=0.0,
+        lt=1.0,
+        description="Fraction by which a candidate's trail score must beat the previous path's "
+        "for the candidate to replace it, when the previous path's trails could be measured. A "
+        "different streak changes every hop chained after this one, so a choice the score barely "
+        "separates can lose whole frames: on MDP, five of the seven collects that lost "
+        "observations to a candidate had chosen it by less than 15%.",
+    )
+    length_candidate_max_score_px: float = Field(
+        default=10.0,
+        description="Highest trail score (px) at which a candidate can replace the previous "
+        "path. Above it the measurement no longer ranks WCSs. On MDP and simulated collects, "
+        "frames that still produced correlated observations scored up to ~5 px, and every "
+        "candidate scoring 15 px or more was wrong.",
+    )
 
 
 class ValidationConfig(BaseModel):
@@ -304,6 +347,14 @@ class ValidationConfig(BaseModel):
         description="Strict absolute-correlation floor for the same noise-signal case.",
     )
     max_validation_stars: int = Field(default=50, description="Maximum number of stars to use for validation")
+    max_shift_trials: int = Field(
+        default=10,
+        ge=1,
+        description="Shift candidates (cross-correlation peaks) each frame-to-frame search tries, "
+        "sidereal->rate and rate->rate, before giving up on the hop. The correct shift can sit "
+        "behind a sign-flipped decoy and side-lobes of peaks already tried, so a hop that fails "
+        "at 10 can succeed with more; a failed hop takes the WCS of the frames after it.",
+    )
     test_negated_shift: bool = Field(
         default=True,
         description="Also correlate the negated shift; reject the proposed shift if its "
@@ -375,6 +426,17 @@ class ChainGateConfig(BaseModel):
     )
     min_rate_deviation_px_s: float = Field(
         default=3.0, description="Absolute deviation floor (px/s) so slow chains aren't over-gated"
+    )
+    retry_predicted_shift: bool = Field(
+        default=True,
+        description="When a rate-rate search finds no validated shift, or ends on one the chain "
+        "contradicts, try the shift the accepted chain predicts (validated like any other)",
+    )
+    retry_min_history_hops: int = Field(
+        default=1,
+        description="Accepted rate-rate hops required before a hop whose search validated nothing is "
+        "retried at the shift the chain predicts. Below min_history_hops the prediction never replaces "
+        "a validated shift",
     )
 
 

@@ -38,15 +38,18 @@ def _exposure_seconds(frame) -> float | None:
 
 
 def chain_drift_rates(senpai_run) -> list[tuple[float, float]]:
-    """Drift rate vectors (px/s) from the accepted hops of a run.
+    """Drift rate vectors (px/s) from the accepted rate-to-rate hops of a run.
+
+    Only a hop between two rate frames drifts at the steady tracking rate. A hop to or from a
+    sidereal frame spans the change of tracking mode, so its shift over its time gap is not a
+    drift rate; the chain-consistency gate in ``frame_shift.py`` exempts those hops for the same
+    reason. Counted here, the anchor hop alone would set the rate that reconciles the anchor
+    frame's streak, and overrule a correct length.
 
     Works on both live SenpaiRun objects and serialized SenpaiRunResult
     (ISO-string timestamps).
     """
-    frames = {}
-    for name in ("rate_track_frames", "sidereal_frames"):
-        for fr in getattr(senpai_run, name, None) or []:
-            frames[fr.index] = fr
+    frames = {fr.index: fr for fr in getattr(senpai_run, "rate_track_frames", None) or []}
     rates = []
     for shift in getattr(senpai_run, "frame_shifts", None) or []:
         if not (getattr(shift, "processed", True) and shift.is_valid):

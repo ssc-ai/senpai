@@ -10,15 +10,13 @@ import numpy as np
 from senpai.core.config import get_config
 from senpai.engine.detection.jacobian import wcs_distortion_metrics
 from senpai.engine.detection.point.satellite import extract_point_sources
-from senpai.engine.detection.streak.frame_shift import (
-    enforce_chain_consistency,
-    solve_shift,
-)
+from senpai.engine.detection.streak.frame_shift import enforce_chain_consistency
 from senpai.engine.models.images import ProcessedFitsImage
 from senpai.engine.models.metadata import SeeingModel, TrackMode
 from senpai.engine.models.senpai import RateTrackFrame, SenpaiRun, SiderealFrame
 from senpai.engine.plotting.images import plot_single_frame
 from senpai.engine.processing.sidereal import process_astrometry_fits_sidereal
+from senpai.engine.processing.streak_candidates import solve_anchor_hop
 from senpai.engine.utils.memory import reclaim_process_memory
 from senpai.engine.utils.preprocessing import (
     scale_starfield_coordinates,
@@ -424,7 +422,11 @@ def _process_senpai_collect(
                 / f"{next_shift.target_index}_raw.png",
             )
 
-        solve_shift(senpai_run, next_shift)
+        # A sidereal-to-rate hop measures the rate-frame streak with no prior, and a wrong
+        # length there pulls the frame's WCS along the trails. Try each configured estimate
+        # and keep the solve whose refined WCS sits best on the star trails; any other hop is
+        # solved as before.
+        solve_anchor_hop(senpai_run, next_shift)
 
         # Backstop against a livelock: the loop pulls the next *unprocessed*
         # shift, so a solver that returns without setting processed=True hands
